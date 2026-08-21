@@ -13,10 +13,86 @@ import { challenges } from '../data/datacache'
 import * as security from '../lib/insecurity'
 import * as utils from '../lib/utils'
 
+function isMalicious (code: string): boolean {
+  if (typeof code !== 'string') return true
+
+  // 1. Decode hex, unicode, and octal escapes to normal characters
+  let decoded = code
+  try {
+    // Decode Unicode code point escapes like \u{1f600}
+    decoded = decoded.replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, hex) => {
+      return String.fromCodePoint(parseInt(hex, 16))
+    })
+    // Decode standard Unicode escapes like \u0063
+    decoded = decoded.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => {
+      return String.fromCharCode(parseInt(hex, 16))
+    })
+    // Decode Hex escapes like \x63
+    decoded = decoded.replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => {
+      return String.fromCharCode(parseInt(hex, 16))
+    })
+    // Decode Octal escapes like \143 (c)
+    decoded = decoded.replace(/\\([0-7]{1,3})/g, (_, octal) => {
+      return String.fromCharCode(parseInt(octal, 8))
+    })
+  } catch (e) {
+    return true
+  }
+
+  // 2. Perform direct check on lowercased decoded string
+  const lowerDecoded = decoded.toLowerCase()
+  
+  // We allow "safeeval" but block raw "eval"
+  const cleanLower = lowerDecoded.replace(/safeeval/g, '')
+
+  const blacklist = [
+    'constructor',
+    'prototype',
+    '__proto__',
+    'process',
+    'require',
+    'import',
+    'exec',
+    'spawn',
+    'global',
+    'function',
+    'object',
+    'reflect',
+    'proxy',
+    'eval',
+    'child_process',
+    'charcode', // String.fromCharCode
+    'codepoint' // String.fromCodePoint
+  ]
+
+  for (const word of blacklist) {
+    if (cleanLower.includes(word)) {
+      return true
+    }
+  }
+
+  // 3. Normalize string by stripping quotes, operators, punctuation, brackets, and whitespace.
+  const normalized = cleanLower.replace(/[\s'"`\\+\-*\/=%&|^!~<>?:;.,()\[\]{}]/g, '')
+
+  for (const word of blacklist) {
+    if (normalized.includes(word)) {
+      return true
+    }
+  }
+
+  return false
+}
+
 export function b2bOrder () {
   return ({ body }: Request, res: Response, next: NextFunction) => {
     if (utils.isChallengeEnabled(challenges.rceChallenge) || utils.isChallengeEnabled(challenges.rceOccupyChallenge)) {
       const orderLinesData = body.orderLinesData || ''
+
+      if (typeof orderLinesData === 'string' && isMalicious(orderLinesData)) {
+        res.status(400).json({ status: 'error', message: 'Malicious activity detected.' })
+        return
+      }
+
       try {
         const sandbox = { safeEval, orderLinesData }
         vm.createContext(sandbox)
